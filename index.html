@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>合约所有权转让工具（转Owner）</title>
+    <!-- Bootstrap 样式 -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Ethers.js -->
+    <script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+    <style>
+        /* 核心样式复用原页面 */
+        body {
+            background-color: #f5f7fa;
+            padding-bottom: 50px;
+        }
+        .container {
+            max-width: 800px;
+        }
+        .header-bar {
+            background-color: #fff;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            margin-bottom: 30px;
+        }
+        .contract-card {
+            background-color: #fff;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            padding: 25px;
+            margin-bottom: 30px;
+        }
+        .contract-card h4 {
+            color: #2c3e50;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 10px;
+            margin-bottom: 20px;
+        }
+        .form-label {
+            font-weight: 600;
+            color: #34495e;
+        }
+        .btn-custom {
+            background-color: #3498db;
+            color: #fff;
+            border: none;
+            padding: 8px 20px;
+            border-radius: 5px;
+            transition: all 0.3s;
+        }
+        .btn-custom:hover {
+            background-color: #2980b9;
+            color: #fff;
+        }
+        .btn-read {
+            background-color: #2ecc71;
+            color: #fff;
+            border: none;
+            padding: 8px 15px;
+            border-radius: 5px;
+            margin-left: 10px;
+            transition: all 0.3s;
+        }
+        .btn-read:hover {
+            background-color: #27ae60;
+            color: #fff;
+        }
+        /* 状态提示 */
+        .status {
+            margin-top: 10px;
+            padding: 8px;
+            border-radius: 5px;
+            display: none;
+        }
+        .status.loading {
+            display: block;
+            background-color: #fff3cd;
+            color: #856404;
+        }
+        .status.success {
+            display: block;
+            background-color: #d4edda;
+            color: #155724;
+        }
+        .status.error {
+            display: block;
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        /* 地址输入样式 */
+        .addr-input {
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #ced4da;
+            width: 100%;
+            margin-bottom: 10px;
+        }
+        .addr-input:focus {
+            outline: none;
+            border-color: #3498db;
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.25);
+        }
+    </style>
+</head>
+<body>
+    <div class="container mt-5">
+        <!-- 头部：钱包连接 + 链选择 -->
+        <div class="header-bar">
+            <div class="row align-items-center">
+                <div class="col-md-6 mb-3 mb-md-0">
+                    <h3>合约所有权转让工具</h3>
+                </div>
+                <div class="col-md-6">
+                    <div class="row">
+                        <!-- 钱包连接 -->
+                        <div class="col-md-6 mb-2">
+                            <button id="connectWallet" class="btn-custom w-100">连接钱包</button>
+                            <div id="walletStatus" class="mt-2 text-muted">未连接钱包</div>
+                        </div>
+                        <!-- 链选择 -->
+                        <div class="col-md-6 mb-2">
+                            <select id="chainSelector" class="form-control">
+                                <option value="56">BSC 主网 (56)</option>
+                                <option value="97">BSC 测试网 (97)</option>
+                                <option value="1">以太坊主网 (1)</option>
+                                <option value="5">以太坊测试网 Goerli (5)</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 核心：所有权转让功能 -->
+        <div class="contract-card">
+            <h4>合约所有权转让</h4>
+            
+            <!-- 1. 输入目标合约地址 -->
+            <div class="mb-4">
+                <label class="form-label">目标合约地址</label>
+                <input type="text" id="targetContractAddr" class="addr-input" 
+                    placeholder="请输入需要转让所有权的合约地址 (0x...)">
+                <div id="addrError" class="invalid-feedback" style="display: none;">请输入有效的以太坊地址</div>
+            </div>
+
+            <!-- 2. 读取当前Owner -->
+            <div class="mb-4">
+                <button onclick="readCurrentOwner()" class="btn-read">读取当前Owner</button>
+                <input type="text" id="currentOwnerAddr" class="addr-input mt-2" readonly placeholder="当前Owner地址将显示在这里">
+                <div id="readOwnerStatus" class="status"></div>
+            </div>
+
+            <!-- 3. 输入新Owner地址并转让 -->
+            <div class="mb-4">
+                <label class="form-label">新Owner地址</label>
+                <input type="text" id="newOwnerAddr" class="addr-input" placeholder="请输入新的Owner地址 (0x...)">
+                <button onclick="transferOwnership()" class="btn-custom mt-2">执行所有权转让</button>
+                <div id="transferStatus" class="status"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        let provider, signer, walletAddress;
+        // Ownable合约核心ABI（仅包含owner和transferOwnership）
+        const ownableABI = [
+            "function owner() view returns (address)",
+            "function transferOwnership(address newOwner) external"
+        ];
+
+        // ========== 初始化 & 钱包连接 ==========
+        window.addEventListener('DOMContentLoaded', async () => {
+            // 检查钱包是否存在
+            if (window.ethereum) {
+                // 监听钱包账户变化
+                window.ethereum.on('accountsChanged', (accounts) => {
+                    if (accounts.length > 0) {
+                        initWallet(accounts[0]);
+                    } else {
+                        resetWalletStatus();
+                    }
+                });
+
+                // 监听链切换
+                window.ethereum.on('chainChanged', (chainId) => {
+                    window.location.reload();
+                });
+
+                // 检查是否已连接钱包
+                try {
+                    const accounts = await window.ethereum.request({ method: 'eth_accounts' });
+                    if (accounts.length > 0) {
+                        initWallet(accounts[0]);
+                    }
+                } catch (err) {
+                    console.log('检查钱包状态失败:', err);
+                }
+            } else {
+                alert('请安装MetaMask或其他EVM兼容钱包！');
+            }
+
+            // 链切换逻辑
+            document.getElementById('chainSelector').addEventListener('change', async (e) => {
+                const chainId = e.target.value;
+                const hexChainId = ethers.utils.hexValue(parseInt(chainId));
+                
+                try {
+                    await window.ethereum.request({
+                        method: 'wallet_switchEthereumChain',
+                        params: [{ chainId: hexChainId }],
+                    });
+                } catch (switchError) {
+                    if (switchError.code === 4902) {
+                        alert(`当前钱包未添加该链，请手动添加链ID ${chainId} 后重试！`);
+                    } else {
+                        alert(`切换链失败: ${switchError.message}`);
+                    }
+                }
+            });
+
+            // 钱包连接按钮点击事件
+            document.getElementById('connectWallet').addEventListener('click', async () => {
+                if (!window.ethereum) {
+                    alert('请安装MetaMask钱包！');
+                    return;
+                }
+
+                try {
+                    const accounts = await window.ethereum.request({ 
+                        method: 'eth_requestAccounts'
+                    });
+
+                    if (accounts.length === 0) {
+                        throw new Error('未授权任何账户');
+                    }
+
+                    initWallet(accounts[0]);
+                } catch (error) {
+                    document.getElementById('walletStatus').textContent = `连接失败: ${error.message}`;
+                    document.getElementById('walletStatus').style.color = '#dc3545';
+                    console.error('钱包连接错误:', error);
+                }
+            });
+        });
+
+        // 初始化钱包状态
+        function initWallet(addr) {
+            walletAddress = addr;
+            provider = new ethers.providers.Web3Provider(window.ethereum, 'any');
+            signer = provider.getSigner();
+            
+            document.getElementById('walletStatus').textContent = `已连接: ${addr.substring(0, 6)}...${addr.substring(38)}`;
+            document.getElementById('walletStatus').style.color = '#198754';
+            document.getElementById('connectWallet').textContent = '切换钱包';
+        }
+
+        // 重置钱包状态
+        function resetWalletStatus() {
+            walletAddress = null;
+            provider = null;
+            signer = null;
+            document.getElementById('walletStatus').textContent = '未连接钱包';
+            document.getElementById('walletStatus').style.color = '#6c757d';
+            document.getElementById('connectWallet').textContent = '连接钱包';
+        }
+
+        // ========== 核心功能：读取当前Owner ==========
+        async function readCurrentOwner() {
+            // 1. 校验前置条件
+            if (!provider) return alert('请先连接钱包！');
+            
+            const contractAddr = document.getElementById('targetContractAddr').value.trim();
+            if (!contractAddr) {
+                document.getElementById('addrError').style.display = 'block';
+                return;
+            }
+            
+            // 2. 校验地址有效性
+            if (!ethers.utils.isAddress(contractAddr)) {
+                document.getElementById('addrError').style.display = 'block';
+                return;
+            }
+            document.getElementById('addrError').style.display = 'none';
+
+            // 3. 读取Owner
+            const statusEl = document.getElementById('readOwnerStatus');
+            const currentOwnerInput = document.getElementById('currentOwnerAddr');
+            
+            try {
+                statusEl.className = 'status loading';
+                statusEl.textContent = '正在读取当前Owner...';
+                
+                const contract = new ethers.Contract(contractAddr, ownableABI, provider);
+                const currentOwner = await contract.owner();
+                
+                // 4. 显示结果
+                currentOwnerInput.value = currentOwner;
+                statusEl.className = 'status success';
+                statusEl.textContent = `读取成功！当前Owner: ${currentOwner}`;
+
+                // 检查当前连接钱包是否是Owner
+                if (currentOwner.toLowerCase() !== walletAddress.toLowerCase()) {
+                    statusEl.textContent += '（注意：当前连接钱包不是该合约Owner，无法执行转让！）';
+                    statusEl.style.backgroundColor = '#fff3cd';
+                    statusEl.style.color = '#856404';
+                }
+            } catch (error) {
+                statusEl.className = 'status error';
+                statusEl.textContent = `读取失败: ${error.message}`;
+                currentOwnerInput.value = '';
+                console.error('读取Owner失败:', error);
+            }
+        }
+
+        // ========== 核心功能：转让所有权 ==========
+        async function transferOwnership() {
+            // 1. 校验前置条件
+            if (!signer) return alert('请先连接钱包并确保已授权！');
+            
+            const contractAddr = document.getElementById('targetContractAddr').value.trim();
+            const newOwnerAddr = document.getElementById('newOwnerAddr').value.trim();
+            
+            // 2. 校验地址有效性
+            if (!ethers.utils.isAddress(contractAddr)) {
+                document.getElementById('addrError').style.display = 'block';
+                return;
+            }
+            document.getElementById('addrError').style.display = 'none';
+
+            if (!newOwnerAddr || !ethers.utils.isAddress(newOwnerAddr)) {
+                alert('请输入有效的新Owner地址！');
+                return;
+            }
+
+            // 3. 二次确认
+            if (!confirm(`确认将合约 ${contractAddr} 的所有权转让给 ${newOwnerAddr} 吗？\n该操作不可逆！`)) {
+                return;
+            }
+
+            // 4. 执行转让
+            const statusEl = document.getElementById('transferStatus');
+            
+            try {
+                statusEl.className = 'status loading';
+                statusEl.textContent = '正在发送转让交易...';
+                
+                const contract = new ethers.Contract(contractAddr, ownableABI, signer);
+                const tx = await contract.transferOwnership(newOwnerAddr);
+                
+                // 5. 显示交易哈希，等待上链
+                statusEl.textContent = `交易已发送，哈希: ${tx.hash}，等待区块确认...`;
+                await tx.wait(); // 等待交易上链
+
+                // 6. 交易成功
+                statusEl.className = 'status success';
+                statusEl.textContent = `所有权转让成功！\n交易哈希: ${tx.hash}\n区块高度: ${tx.blockNumber}\n新Owner: ${newOwnerAddr}`;
+                
+                // 刷新当前Owner显示
+                document.getElementById('currentOwnerAddr').value = newOwnerAddr;
+            } catch (error) {
+                statusEl.className = 'status error';
+                statusEl.textContent = `转让失败: ${error.message}`;
+                console.error('转让所有权失败:', error);
+                
+                // 常见错误提示
+                if (error.message.includes('reverted')) {
+                    statusEl.textContent += '\n可能原因：1. 当前钱包不是合约Owner 2. 合约未实现transferOwnership函数 3. 交易被拒绝';
+                }
+            }
+        }
+    </script>
+</body>
+</html>
